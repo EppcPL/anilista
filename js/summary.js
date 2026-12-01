@@ -207,7 +207,7 @@ const Summary = (() => {
             list.push({ icon: 'fa-bolt', text: `Największy maraton: <b>${U.eps(s.topDay.n)}</b> – ${d.getDate()} ${U.MONTHS_GEN[d.getMonth()]} (${U.DAY_NAMES[d.getDay()]}).` });
         }
         if (s.streak > 1) list.push({ icon: 'fa-fire', text: `Najdłuższa seria: <b>${U.days(s.streak)}</b> z rzędu.` });
-        if (s.activeDays) list.push({ icon: 'fa-gauge', text: `Średnio <b>${(s.episodes / s.activeDays).toFixed(1)}</b> odc. w dzień, w którym coś oglądałeś.` });
+        if (s.activeDays) list.push({ icon: 'fa-gauge', text: `W dni, w które coś oglądałeś, średnio <b>${(s.episodes / s.activeDays).toFixed(1)}</b> odc.` });
         const fav = s.perAnime.reduce((b, a) => (!b || a.days.size > b.days.size ? a : b), null);
         if (fav && fav.days.size > 1) list.push({ icon: 'fa-heart', text: `Najczęściej wracałeś do <b>${U.esc(fav.title)}</b> – ${U.days(fav.days.size)}.` });
         if (started.length) list.push({ icon: 'fa-seedling', text: `Nowe tytuły ${periodName}: <b>${started.length}</b> (${started.slice(0, 3).map(a => U.esc(a.title)).join(', ')}${started.length > 3 ? '…' : ''}).` });
@@ -242,6 +242,167 @@ const Summary = (() => {
         void box.offsetWidth;
         box.classList.add('fx-swap');
         UI.open('yearly-summary-modal');
+    }
+
+    /* ---------------- tempo i rekordy ---------------- */
+
+    /** Dni okresu, które już minęły (dla bieżącego roku/miesiąca nie liczymy przyszłości) */
+    const elapsedKeys = (keys) => keys.filter(k => k <= U.todayKey());
+
+    /** Średnie: dziennie, tygodniowo, miesięcznie + prognoza */
+    function pace(s, keys, { yearMode }) {
+        const days = Math.max(1, elapsedKeys(keys).length);
+        const perDay = s.episodes / days;
+        const minPerDay = s.minutes / days;
+        const ongoing = elapsedKeys(keys).length < keys.length;
+        const items = [
+            { icon: 'fa-sun', value: perDay.toFixed(1), label: 'odcinków dziennie', sub: `${U.fmtDuration(minPerDay)} dziennie` },
+            { icon: 'fa-calendar-week', value: (perDay * 7).toFixed(1), label: 'odcinków tygodniowo', sub: `${U.fmtDuration(minPerDay * 7)} tygodniowo` }
+        ];
+        if (yearMode) items.push({ icon: 'fa-calendar', value: Math.round(perDay * 30.44), label: 'odcinków miesięcznie', sub: `${U.fmtDuration(minPerDay * 30.44)} miesięcznie` });
+        items.push({ icon: 'fa-percent', value: `${Math.round(s.activeDays / days * 100)}%`, label: 'dni z anime', sub: `${s.activeDays} z ${days} dni` });
+        if (ongoing && s.episodes) {
+            items.push({ icon: 'fa-wand-magic-sparkles', value: Math.round(perDay * keys.length), label: yearMode ? 'prognoza na cały rok' : 'prognoza na cały miesiąc', sub: `ok. ${Math.round(minPerDay * keys.length / 60)} h w tym tempie` });
+        }
+        return `
+            <section class="sum-section">
+                <h4><i class="fas fa-gauge-high"></i> Tempo oglądania</h4>
+                ${tiles(items)}
+            </section>`;
+    }
+
+    /** Najdłuższa przerwa bez anime w okresie (tylko dni, które minęły) */
+    function longestGap(keys, s) {
+        const past = elapsedKeys(keys);
+        let best = null, start = null, len = 0;
+        past.forEach((k) => {
+            if (!s.perDay[k]) {
+                if (!len) start = k;
+                len++;
+                if (!best || len > best.len) best = { len, start, end: k };
+            } else len = 0;
+        });
+        return best;
+    }
+
+    /** Tydzień (pon–nd) z największą liczbą odcinków */
+    function bestWeek(s) {
+        const weeks = {};
+        Object.entries(s.perDay).forEach(([k, v]) => {
+            const w = U.dateKey(U.startOfWeek(U.parseDate(k)));
+            weeks[w] = (weeks[w] || 0) + v.n;
+        });
+        const top = Object.entries(weeks).sort((a, b) => b[1] - a[1])[0];
+        return top ? { start: top[0], n: top[1] } : null;
+    }
+
+    /** N-ty odcinek okresu – kiedy i przy jakim anime */
+    function milestones(keys, s) {
+        const goals = [1, 50, 100, 250, 500, 750, 1000, 1500, 2000, 3000].filter(g => g <= s.episodes);
+        const out = [];
+        let sum = 0, gi = 0;
+        for (const k of keys) {
+            const list = Store.state.details[k] || [];
+            if (!s.perDay[k]) continue;
+            const entries = list.length ? list : [{ title: '', episodes: s.perDay[k].n }];
+            for (const d of entries) {
+                sum += d.episodes;
+                while (gi < goals.length && sum >= goals[gi]) {
+                    out.push({ n: goals[gi], key: k, title: d.title });
+                    gi++;
+                }
+            }
+            if (gi >= goals.length) break;
+        }
+        return out;
+    }
+
+    /** Anime ukończone w okresie i w ile dni od pierwszego odcinka */
+    function fastest(prefix) {
+        const firstSeen = {};
+        Object.keys(Store.state.details).sort().forEach(k => (Store.state.details[k] || []).forEach(d => {
+            if (d.animeId != null && !firstSeen[d.animeId]) firstSeen[d.animeId] = k;
+        }));
+        return completedIn(prefix)
+            .filter(a => firstSeen[a.id] && firstSeen[a.id] <= a.completedDate)
+            .map(a => ({ a, days: Math.round((U.parseDate(a.completedDate) - U.parseDate(firstSeen[a.id])) / 864e5) + 1 }))
+            .sort((x, y) => x.days - y.days || y.a.totalEpisodes - x.a.totalEpisodes);
+    }
+
+    function records(keys, s, { prefix, yearMode }) {
+        if (!s.episodes) return '';
+        const cards = [];
+        const fmt = (k) => { const d = U.parseDate(k); return `${d.getDate()} ${U.MONTHS_GEN[d.getMonth()]}`; };
+
+        // weekend vs dni robocze
+        const weekend = s.weekdays[5] + s.weekdays[6];
+        const wPct = Math.round(weekend / s.episodes * 100);
+        cards.push(`
+            <div class="rec rec-wide">
+                <span class="rec-label"><i class="fas fa-couch"></i> Weekend kontra tydzień</span>
+                <div class="split-bar"><span style="width:${100 - wPct}%">Pn–Pt ${100 - wPct}%</span><span style="width:${wPct}%">${wPct >= 12 ? `Sb–Nd ${wPct}%` : ''}</span></div>
+                <small>W weekend średnio ${(weekend / Math.max(1, countWeekdays(keys, true))).toFixed(1)} odc. dziennie, w tygodniu ${((s.episodes - weekend) / Math.max(1, countWeekdays(keys, false))).toFixed(1)}.</small>
+            </div>`);
+
+        const bw = bestWeek(s);
+        if (bw) {
+            const end = U.addDays(U.parseDate(bw.start), 6);
+            cards.push(rec('fa-trophy', 'Najlepszy tydzień', U.eps(bw.n), `${fmt(bw.start)} – ${end.getDate()} ${U.MONTHS_GEN[end.getMonth()]}`));
+        }
+        const gap = longestGap(keys, s);
+        if (gap && gap.len > 1) cards.push(rec('fa-bed', 'Najdłuższa przerwa', U.days(gap.len), `${fmt(gap.start)} – ${fmt(gap.end)}`));
+
+        const active = keys.filter(k => s.perDay[k]);
+        const firstD = active[0], lastD = active[active.length - 1];
+        const titleOn = (k, last) => { const l = Store.state.details[k] || []; const d = last ? l[l.length - 1] : l[0]; return d ? d.title : ''; };
+        if (firstD) cards.push(rec('fa-flag', yearMode ? 'Pierwszy odcinek roku' : 'Pierwszy odcinek miesiąca', fmt(firstD), U.esc(titleOn(firstD, false))));
+        if (lastD && lastD !== firstD) cards.push(rec('fa-flag-checkered', 'Ostatnio oglądane', fmt(lastD), U.esc(titleOn(lastD, true))));
+
+        const fast = fastest(prefix);
+        if (fast.length) cards.push(rec('fa-bolt', 'Najszybciej pochłonięte', U.esc(fast[0].a.title), `${U.eps(fast[0].a.totalEpisodes)} w ${U.days(fast[0].days)}`));
+
+        const tagCount = s.perTag.length;
+        if (tagCount) cards.push(rec('fa-tags', 'Różne gatunki', tagCount, `najwięcej: ${U.esc(s.perTag[0].name)}`));
+
+        const avgLen = s.minutes / s.episodes;
+        cards.push(rec('fa-stopwatch', 'Średni odcinek', `${Math.round(avgLen)} min`, `łącznie ${U.fmtDuration(s.minutes)}`));
+
+        if (typeof Series !== 'undefined') {
+            const per = {};
+            s.perAnime.forEach(x => {
+                const a = Store.find(x.id);
+                if (a && a.series) { const k = Series.key(a.series); per[k] = per[k] || { name: a.series, minutes: 0 }; per[k].minutes += x.minutes; }
+            });
+            const topS = Object.values(per).sort((a, b) => b.minutes - a.minutes)[0];
+            if (topS) cards.push(rec('fa-link', 'Ulubiona seria', U.esc(topS.name), `${U.fmtDuration(topS.minutes)} oglądania`));
+        }
+
+        const ms = milestones(keys, s);
+        const msHTML = ms.length > 1 ? `
+            <div class="milestones">
+                ${ms.map(m => `
+                <div class="milestone">
+                    <b>${m.n === 1 ? '1.' : `${m.n}.`}</b>
+                    <span>${m.n === 1 ? 'pierwszy odcinek' : 'odcinek'}</span>
+                    <small>${fmt(m.key)}${m.title ? `<br>${U.esc(m.title)}` : ''}</small>
+                </div>`).join('')}
+            </div>` : '';
+
+        return `
+            <section class="sum-section">
+                <h4><i class="fas fa-medal"></i> Rekordy i ciekawostki</h4>
+                <div class="recs">${cards.join('')}</div>
+            </section>
+            ${msHTML ? `<section class="sum-section"><h4><i class="fas fa-route"></i> Kamienie milowe</h4>${msHTML}</section>` : ''}`;
+    }
+
+    function rec(icon, label, value, sub) {
+        return `<div class="rec"><span class="rec-label"><i class="fas ${icon}"></i> ${label}</span><strong>${value}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
+    }
+
+    /** Ile dni weekendowych / roboczych minęło w okresie */
+    function countWeekdays(keys, weekend) {
+        return elapsedKeys(keys).filter(k => (U.weekdayIndex(U.parseDate(k)) >= 5) === weekend).length;
     }
 
     /* ---------------- dzień ---------------- */
@@ -298,12 +459,14 @@ const Summary = (() => {
                 { icon: 'fa-calendar-day', value: `${s.activeDays}/${keys.length}`, label: 'dni z anime' },
                 { icon: 'fa-fire', value: U.days(s.streak), label: 'najdłuższa seria' }
             ])}
+            ${pace(s, keys, { yearMode: false })}
             ${ranking(s)}
             ${chart('Dzień po dniu', 'fa-chart-column', dayBars, { small: true, highlight: s.topDay ? keys.indexOf(s.topDay.key) : -1 })}
             <div class="sum-2col">
                 ${weekdayChart(s)}
                 ${tagCloud(s)}
             </div>
+            ${records(keys, s, { prefix, yearMode: false })}
             ${facts(s, { completed: completedIn(prefix), started: startedIn(keys), periodName: 'w tym miesiącu' })}
             <div class="sum-nav">
                 <button class="btn btn-ghost btn-sm" data-sum-month="${pm}" data-sum-year="${py}"><i class="fas fa-chevron-left"></i> ${U.MONTHS[pm]}</button>
@@ -354,6 +517,7 @@ const Summary = (() => {
                 { icon: 'fa-star', value: avg, label: 'średnia ocena obejrzanych' },
                 { icon: 'fa-trophy', value: U.MONTHS[topMonth], label: 'najlepszy miesiąc', sub: U.eps(months[topMonth]) }
             ])}
+            ${pace(s, keys, { yearMode: true })}
             ${ranking(s, 5)}
             ${chart('Miesiąc po miesiącu', 'fa-chart-column', months.map((v, i) => ({ value: v, label: U.MONTHS_SHORT[i], month: i, tip: `${U.MONTHS[i]}: ${U.eps(v)} – kliknij po szczegóły` })), { highlight: topMonth })}
             <div class="sum-2col">
@@ -375,6 +539,7 @@ const Summary = (() => {
                 </div>
                 <div data-top3-out>${podium(top3('graphics'))}</div>
             </section>
+            ${records(keys, s, { prefix: `${y}-`, yearMode: true })}
             ${facts(s, { completed: completedIn(`${y}-`), started: startedIn(keys), periodName: `w ${y}` })}
             <div class="sum-nav">
                 <button class="btn btn-ghost btn-sm" data-sum-year-view="${y - 1}"><i class="fas fa-chevron-left"></i> ${y - 1}</button>
