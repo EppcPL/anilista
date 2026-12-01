@@ -12,7 +12,7 @@ const FX = (() => {
     const STAGGER = [
         '.stats > *', '.wrapped > *', '.anime-grid > .anime-card', '.anime-grid > .series-card', '.series-list > li', '.related > *', '.overdue-list > *', '.schedule > .day-col',
         '.planner-list > *', '.tier-row', '.rewatch-grid > *', '.data-grid > *', '.now-row > *',
-        '.sum-tiles > *', '.rank > li', '.facts > li', '.podium > li', '.form-grid > .form-col', '.chips > .chip'
+        '.sum-tiles > *', '.recs > *', '.milestones > *', '.rank > li', '.facts > li', '.podium > li', '.form-grid > .form-col', '.chips > .chip'
     ];
 
     function stagger(root, selectors = STAGGER) {
